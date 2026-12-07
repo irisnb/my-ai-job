@@ -28,9 +28,17 @@ export interface ChatRuntimeWindow extends Window {
   [key: string]: unknown;
 }
 
+export type MessageImageVariant =
+  | string
+  | {
+      url: string;
+      width?: number;
+      height?: number;
+    };
+
 export interface MessageImagePayload {
-  originImage: string;
-  tinyImage: string;
+  originImage: MessageImageVariant;
+  tinyImage: MessageImageVariant;
 }
 
 export interface MessageConstructorOptions {
@@ -47,13 +55,15 @@ export interface TechwolfUser {
   name?: string;
 }
 
+export interface TechwolfImageInfo {
+  url: string;
+  width?: number;
+  height?: number;
+}
+
 export interface TechwolfImage {
-  originImage: {
-    url: string;
-  };
-  tinyImage: {
-    url: string;
-  };
+  originImage: TechwolfImageInfo;
+  tinyImage: TechwolfImageInfo;
 }
 
 export interface TechwolfMessageBody {

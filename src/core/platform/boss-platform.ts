@@ -34,6 +34,14 @@ import {
 import { fitPreviewText, previewProjectRows } from '@/core/delivery/preview-projects';
 import { describeFollowupTrace } from '@/core/protocol/describe-followup-trace';
 import { getFollowupSender, prepareFollowupImage, resolveFollowupRecipient, type FollowupContent } from '@/core/protocol/followup-channel';
+import {
+  buildImageContentFromMetadata,
+  dataUrlToBlob,
+  isValidCustomImageAsset,
+  parseCustomImageSet,
+  uploadBossChatImage,
+} from '@/core/platform/boss-image-resume';
+import { SecureLocalDB } from '@/core/storage';
 import { simulateScrollToEnd } from '@/shared/utils/scroll';
 import {
   querySelectorWithFallback,
@@ -114,6 +122,8 @@ export class BossPlatform extends AbsPlatform {
   private runtimeResumeRefreshPromise: Promise<void> | null = null;
   /** BOSS 平台接口客户端。 */
   private apiClient: BossApiClient;
+  /** 本轮运行中已解析成功的图片简历内容缓存，避免重复拉取测宽高。 */
+  private imageContentCache?: Map<string, Extract<FollowupContent, { kind: 'image' }>>;
 
   /**
    * 创建 BOSS 平台适配器实例。
@@ -219,6 +229,7 @@ export class BossPlatform extends AbsPlatform {
     this.lastRecommendListSignature = '';
     this.recommendNoProgressRounds = 0;
     this.sessionProcessedJobKeys.clear();
+    this.imageContentCache?.clear();
   }
 
   private getStableJobRuntimeKey(jobDetail: any): string {
@@ -1623,7 +1634,7 @@ export class BossPlatform extends AbsPlatform {
   /**
    * 处理投递成功或失败后的统一收尾逻辑。
    *
-   * 投递成功时会更新成功计数、记录 AI 判定理由，并尝试发送图片简历与自定义消息；
+   * 投递成功时会更新成功计数、记录 AI 判定理由，并尝试先发送自定义招呼语、再发送图片简历；
    * 投递失败时则根据平台返回内容转换为明确的业务异常。
    *
    * @param pushResult 投递接口返回结果。
@@ -1646,7 +1657,7 @@ export class BossPlatform extends AbsPlatform {
       }
 
       const parent = jobDetail.aiDeliveryJudge;
-      for (const kind of ['image', 'text'] as const) {
+      for (const kind of ['text', 'image'] as const) {
         if (this._pushMock || this.pushStatus !== PushStatus.PUSHING) break;
         const label = kind === 'image' ? '图片简历' : '自定义招呼语';
         const trace = `F-${this.buildAiJudgeTraceId()}`;
@@ -1658,7 +1669,9 @@ export class BossPlatform extends AbsPlatform {
           // Guard messages and network exceptions can include private request data.
           const message = error instanceof Error ? error.message : '';
           const reason = ['无法确认当前岗位的收件人','收件人与当前岗位不一致','职位页消息通道未就绪',
-            '请先上传有效的图片简历','招呼语为空','读取图片简历尺寸超时','图片简历尺寸无效','图片简历无法加载','图片简历地址无效'].includes(message)
+            '请先上传有效的图片简历','招呼语为空','读取图片简历尺寸超时','图片简历尺寸无效','图片简历无法加载','图片简历地址无效',
+            '图片简历链接已失效或无法加载，请到「账户数据」重新上传图片简历','图片简历重新上传失败，请到「账户数据」重新上传',
+            '未获取到 BOSS 登录凭证，请先登录或刷新页面'].includes(message)
             ? message : this.pushStatus !== PushStatus.PUSHING ? '运行已停止' : '准备或调用异常，请查看上一阶段';
           this.preferenceLogRecorder.warn(`${prefix} 操作结束：${reason}`);
         }
@@ -1699,9 +1712,7 @@ export class BossPlatform extends AbsPlatform {
     record(`开始准备 页面=${visibility} 浏览器网络=${online}`);
     let content: FollowupContent;
     if (image) {
-      const urls = String(queued.value || '').split('===');
-      if (urls.length !== 2 || !urls.every(url => url.trim())) throw new Error('请先上传有效的图片简历');
-      content = await prepareFollowupImage(urls[0], urls[1]);
+      content = await this.prepareImageFollowupContent(job, queued, record, assertRun);
     } else {
       const text = queued.value;
       if (typeof text !== 'string' || !text.trim()) throw new Error('招呼语为空');
@@ -1750,6 +1761,97 @@ export class BossPlatform extends AbsPlatform {
       return;
     }
     this.preferenceLogRecorder.info(`${prefix} 因暂停已取消`);
+  }
+
+  private async prepareImageFollowupContent(
+    job: any,
+    queued: { enabled: boolean; value: unknown },
+    record: (message: string) => void,
+    assertRun: () => void
+  ): Promise<Extract<FollowupContent, { kind: 'image' }>> {
+    const cache = (this.imageContentCache ??= new Map());
+    const parsed = parseCustomImageSet(queued.value);
+    const cacheKey = parsed ? `${parsed.originUrl}===${parsed.tinyUrl}` : '';
+    if (cacheKey && cache.has(cacheKey)) {
+      return cache.get(cacheKey)!;
+    }
+
+    let loadError: unknown = null;
+    if (parsed) {
+      try {
+        const prepared = await prepareFollowupImage(parsed.originUrl, parsed.tinyUrl);
+        cache.set(cacheKey, prepared);
+        return prepared;
+      } catch (error) {
+        loadError = error;
+      }
+    }
+
+    const pref = runtimeUserStore.user.preference;
+    const asset = pref?.customImageAsset;
+    if (!isValidCustomImageAsset(asset)) {
+      if (!parsed) {
+        const raw = String(queued.value || '').trim();
+        if (raw && raw.includes('===')) throw new Error('图片简历地址无效');
+        throw new Error('请先上传有效的图片简历');
+      }
+      if (loadError instanceof Error && loadError.message === '图片简历无法加载') {
+        throw new Error('图片简历链接已失效或无法加载，请到「账户数据」重新上传图片简历');
+      }
+      throw loadError instanceof Error ? loadError : new Error('图片简历无法加载');
+    }
+
+    assertRun();
+    record(parsed ? '原图片链接无法加载，正在使用本地备份重新上传' : '缺少有效图片链接，正在使用本地备份上传');
+    let uploaded;
+    try {
+      uploaded = await uploadBossChatImage(dataUrlToBlob(asset.dataUrl), {
+        fileName: asset.name,
+        securityId: `${job?.securityId || ''}`.trim() || undefined,
+        platform: this,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message === '未获取到 BOSS 登录凭证，请先登录或刷新页面') {
+        throw error;
+      }
+      throw new Error('图片简历重新上传失败，请到「账户数据」重新上传');
+    }
+
+    assertRun();
+    pref.customImageSet = uploaded.customImageSet;
+    pref.customImageMeta = {
+      width: uploaded.width ?? asset.width,
+      height: uploaded.height ?? asset.height,
+      tinyWidth: uploaded.tinyWidth,
+      tinyHeight: uploaded.tinyHeight,
+      uploadedAt: Date.now(),
+    };
+    queued.value = uploaded.customImageSet;
+
+    const owner = runtimeUserStore.user.id;
+    if (owner) {
+      void SecureLocalDB.savePreferences(owner, pref).catch(() => {});
+    }
+    try {
+      Tools.saveStoredUserProfile(runtimeUserStore.user);
+    } catch {
+      /* Storage mirror write failure never blocks delivery. */
+    }
+
+    let prepared: Extract<FollowupContent, { kind: 'image' }> | null = null;
+    try {
+      prepared = await prepareFollowupImage(uploaded.originUrl, uploaded.tinyUrl);
+    } catch {
+      prepared = buildImageContentFromMetadata(uploaded, asset);
+      if (prepared) {
+        record('新上传图片无法直接探测尺寸，改用本地记录尺寸继续发送');
+      }
+    }
+    if (!prepared) {
+      throw new Error('图片简历尺寸无效');
+    }
+    cache.set(uploaded.customImageSet, prepared);
+    return prepared;
   }
 
   /**

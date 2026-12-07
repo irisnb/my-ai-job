@@ -7,9 +7,30 @@ export interface UserProfile {
   lastSyncAt?: number;
 }
 
+export interface CustomImageMeta {
+  width: number;
+  height: number;
+  tinyWidth?: number;
+  tinyHeight?: number;
+  uploadedAt?: number;
+}
+
+export interface CustomImageAsset {
+  dataUrl: string;
+  name: string;
+  type: string;
+  width: number;
+  height: number;
+  uploadedAt?: number;
+}
+
 export interface UserPreferences {
   deliveryResume?: { name: string; source: 'local' | 'boss'; text: string };
   deliveryProjects?: string;
+  customImageEnabled?: boolean;
+  customImageSet?: string;
+  customImageMeta?: CustomImageMeta;
+  customImageAsset?: CustomImageAsset;
   accountScoped?: boolean;
   id: string;
   pushIntervalSec: number;

@@ -25,22 +25,23 @@ function setup(imageEnabled: boolean) {
 type BossPlatformType = InstanceType<typeof BossPlatform>;
 
 describe('follow-ups after a successful delivery', () => {
-  it('waits the shared interval before submitting the greeting', async () => {
+  it('sends the greeting first and waits the shared interval before submitting the image', async () => {
     const { image, text, done } = setup(true);
     await vi.advanceTimersByTimeAsync(9999);
-    expect(image).toHaveBeenCalledTimes(1);
-    expect(text).not.toHaveBeenCalled();
+    expect(text).toHaveBeenCalledTimes(1);
+    expect(image).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await done;
-    expect(text).toHaveBeenCalledTimes(1);
+    expect(image).toHaveBeenCalledTimes(1);
   });
-  it('cancels the waiting greeting when paused', async () => {
-    const { platform, text, done } = setup(true);
+  it('cancels the waiting image resume when paused', async () => {
+    const { platform, image, text, done } = setup(true);
     await vi.advanceTimersByTimeAsync(1);
     platform.pausePush();
     await vi.advanceTimersByTimeAsync(10000);
     await done;
-    expect(text).not.toHaveBeenCalled();
+    expect(text).toHaveBeenCalledTimes(1);
+    expect(image).not.toHaveBeenCalled();
   });
   for (const [name, patch, kind] of [
     ['关闭文字', {customGreetingEnabled: false}, 'text'],
@@ -50,7 +51,7 @@ describe('follow-ups after a successful delivery', () => {
   ] as const) {
     it(`cancels a queued submission on ${name}`, async () => {
       const { platform, image, text, done } = setup(true);
-      if (kind === 'image') platform.lastAutoContactTs = Date.now();
+      if (kind === 'text') platform.lastAutoContactTs = Date.now();
       await vi.advanceTimersByTimeAsync(1);
       runtimeUserStore.user.preference = { ...runtimeUserStore.user.preference, ...patch };
       await vi.advanceTimersByTimeAsync(10000);

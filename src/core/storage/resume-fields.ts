@@ -3,7 +3,8 @@ export function stripResumeFields(record: object): void {
   const fields = record as Record<string, unknown>;
   for (const key of ['deliveryResume', 'deliveryProjects', 'importedResume', 'parsedResume',
     'attachmentResume', 'resumeId', 'resumeText', 'resumeTextSource', 'resume', 'resumeInfo',
-    'resumeProfile', 'customImageSet', 'cI', 'customImageEnabled', 'cIE']) delete fields[key];
+    'resumeProfile', 'customImageSet', 'cI', 'customImageEnabled', 'cIE',
+    'customImageMeta', 'customImageAsset']) delete fields[key];
 }
 
 export function stripAccountResume(profile: object): void {

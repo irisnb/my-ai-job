@@ -106,23 +106,25 @@
               v-model="userStore.user.preference.customImageEnabled"
               border
               class="resume-image-toggle"
+              @change="handleImageToggleChange"
               >启用图片简历发送</el-checkbox
             >
 
             <div class="resume-btn-row">
               <div class="resume-btn-pair">
                 <el-upload
-                  action="https://www.zhipin.com/wapi/zpupload/image/uploadSingle"
+                  action="#"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  :disabled="!userStore.user.preference.customImageEnabled || uploadImageLoading"
                   :before-upload="beforeUpload"
-                  :on-success="handleUploadSuccess"
+                  :http-request="handleCustomImageUpload"
                   :show-file-list="false"
-                  :data="uploadData"
-                  :headers="{ Zp_token: Tools.getCookieValue('bst') }"
                 >
                   <el-button
                     type="primary"
                     size="small"
                     class="resume-action-btn import-action-btn"
+                    :loading="uploadImageLoading"
                     :disabled="!userStore.user.preference.customImageEnabled"
                   >
                     <el-icon class="mr-4"><Upload /></el-icon>上传简历图片
@@ -142,11 +144,11 @@
 
               <el-tag
                 v-if="hasImageResume"
-                type="success"
+                :type="hasLocalImageBackup ? 'success' : 'warning'"
                 effect="light"
                 size="small"
                 class="resume-status-tag border-none"
-                >已有图片记录</el-tag
+                >{{ hasLocalImageBackup ? '已有图片记录（含本地备份）' : '已有图片记录（建议重新上传防过期）' }}</el-tag
               >
             </div>
           </div>
@@ -257,6 +259,44 @@
         </div>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="resumeImagePreviewVisible"
+      title="图片简历预览"
+      width="760px"
+      class="boss-dialog"
+    >
+      <div class="resume-image-preview-wrap">
+        <el-alert
+          v-if="resumeImagePreviewNotice"
+          :title="resumeImagePreviewNotice"
+          :type="resumeImagePreviewError ? 'warning' : 'info'"
+          :closable="false"
+          show-icon
+          class="mb-16"
+        />
+        <img
+          v-if="resumeImagePreviewSrc && !resumeImagePreviewError"
+          :src="resumeImagePreviewSrc"
+          referrerpolicy="no-referrer"
+          alt="图片简历预览"
+          class="resume-image-preview-img"
+          @error="handlePreviewImageError"
+        />
+      </div>
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button
+            v-if="resumeImageRemoteUrl"
+            plain
+            @click="handleOpenRemoteResumeImage"
+          >
+            新标签页打开链接
+          </el-button>
+          <el-button @click="resumeImagePreviewVisible = false">关闭预览</el-button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -278,7 +318,14 @@ import {
 import { UserStore } from '@/state/user';
 import { fitPreviewText, previewProjectRows, resumeField } from '@/core/delivery/preview-projects';
 import { loginInterceptor } from '@/core/auth/auth';
-import { SecureLocalDB } from '@/core/storage';
+import { LocalAuthService } from '@/core/auth/local-auth';
+import {
+  isValidCustomImageAsset,
+  parseCustomImageSet,
+  readLocalImageAsset,
+  uploadBossChatImage,
+} from '@/core/platform/boss-image-resume';
+import { LocalDB, SecureLocalDB } from '@/core/storage';
 import { ElNotification, ElMessageBox } from 'element-plus';
 import { Refresh, View, Upload, Picture, Download, UploadFilled } from '@element-plus/icons-vue';
 import axios from 'axios';
@@ -292,8 +339,14 @@ const RESUME_IMPORT_MAX_RETRY = 2;
 
 // ---- Resume import (migrated from Preference) ----
 const importResumeLoading = ref(false);
+const uploadImageLoading = ref(false);
 const resumeTextPreviewVisible = ref(false);
 const resumeTextPreviewContent = ref('');
+const resumeImagePreviewVisible = ref(false);
+const resumeImagePreviewSrc = ref('');
+const resumeImageRemoteUrl = ref('');
+const resumeImagePreviewNotice = ref('');
+const resumeImagePreviewError = ref(false);
 const viewResumeContentLoading = ref(false);
 const isClearingData = ref(false);
 const profileRevision = ref(0);
@@ -301,8 +354,13 @@ const isSaving = ref(false);
 const hasResume = computed(() => {
   return Boolean(`${userStore.user?.resumeId || ''}`.trim() || getResumeTextForPreview());
 });
+const hasLocalImageBackup = computed(() =>
+  isValidCustomImageAsset(userStore.user?.preference?.customImageAsset)
+);
 const hasImageResume = computed(() =>
-  Boolean(`${userStore.user?.preference?.customImageSet || ''}`.trim())
+  Boolean(
+    parseCustomImageSet(userStore.user?.preference?.customImageSet) || hasLocalImageBackup.value
+  )
 );
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -452,14 +510,13 @@ const getResumeTextForPreview = (): string => {
 };
 
 const getResumeImagePreview = (): { originImage: string; tinyImage: string } => {
-  const imageSet = `${userStore.user?.preference?.customImageSet || ''}`.trim();
-  if (!imageSet) {
+  const parsed = parseCustomImageSet(userStore.user?.preference?.customImageSet);
+  if (!parsed) {
     return { originImage: '', tinyImage: '' };
   }
-  const [originImage, tinyImage] = imageSet.split('===');
   return {
-    originImage: `${originImage || ''}`.trim(),
-    tinyImage: `${tinyImage || ''}`.trim(),
+    originImage: parsed.originUrl,
+    tinyImage: parsed.tinyUrl,
   };
 };
 
@@ -748,12 +805,38 @@ const handleViewResumeContent = async () => {
 
 const handleViewResumeImage = () => {
   const { originImage, tinyImage } = getResumeImagePreview();
+  const asset = userStore.user?.preference?.customImageAsset;
+  const localDataUrl = isValidCustomImageAsset(asset) ? asset.dataUrl : '';
   const targetUrl = originImage || tinyImage;
-  if (!targetUrl) {
+  if (!targetUrl && !localDataUrl) {
     showAppMessage({ type: 'warning', message: '暂无可查看的图片简历，请先上传图片简历' });
     return;
   }
-  const opened = window.open(targetUrl, '_blank');
+  resumeImageRemoteUrl.value = targetUrl;
+  resumeImagePreviewError.value = false;
+  resumeImagePreviewNotice.value = '';
+  resumeImagePreviewSrc.value = targetUrl || localDataUrl;
+  resumeImagePreviewVisible.value = true;
+};
+
+const handlePreviewImageError = () => {
+  const asset = userStore.user?.preference?.customImageAsset;
+  const localDataUrl = isValidCustomImageAsset(asset) ? asset.dataUrl : '';
+  if (localDataUrl && resumeImagePreviewSrc.value !== localDataUrl) {
+    resumeImagePreviewSrc.value = localDataUrl;
+    resumeImagePreviewNotice.value =
+      'BOSS 远程图片链接已失效，当前展示本地备份；投递时会自动重新上传最新图片。';
+    resumeImagePreviewError.value = false;
+    return;
+  }
+  resumeImagePreviewError.value = true;
+  resumeImagePreviewNotice.value =
+    '当前保存的 BOSS 图片链接已失效或无法加载，请点击「上传简历图片」重新上传。';
+};
+
+const handleOpenRemoteResumeImage = () => {
+  if (!resumeImageRemoteUrl.value) return;
+  const opened = window.open(resumeImageRemoteUrl.value, '_blank');
   if (!opened) {
     showAppMessage({ type: 'warning', message: '浏览器拦截了新窗口，请允许弹窗后重试' });
   }
@@ -946,22 +1029,93 @@ const handlerImportResume = async () => {
 
 // ---- Image resume upload ----
 const firstFile = ref(null);
-let jobDetail = platform?.getFistJobDetail?.();
-const uploadData = {
-  securityId: jobDetail?.securityId,
-  source: 'chat_file',
+const resolveAccountId = (): string => {
+  return `${userStore.user?.id || LocalAuthService.extractBossUserId() || getBossUid() || ''}`.trim();
 };
+
+const persistAccountPreferences = async (): Promise<boolean> => {
+  const accountId = resolveAccountId();
+  if (!accountId) {
+    Tools.saveStoredUserProfile(userStore.user);
+    return false;
+  }
+  await LocalDB.init();
+  if (!userStore.user.id) {
+    userStore.user.id = accountId;
+  }
+  await SecureLocalDB.savePreferences(accountId, userStore.user.preference);
+  Tools.saveStoredUserProfile(userStore.user);
+  return true;
+};
+
+const handleImageToggleChange = async (enabled: boolean) => {
+  userStore.user.preference.customImageEnabled = Boolean(enabled);
+  try {
+    await persistAccountPreferences();
+  } catch (error: any) {
+    showAppMessage({
+      type: 'error',
+      message: `保存图片简历开关失败：${error?.message || '未知错误'}`,
+      duration: 3000,
+    });
+  }
+};
+
 const beforeUpload = (file: any) => {
   firstFile.value = file;
   return true;
 };
-const handleUploadSuccess = async (response: any) => {
-  userStore.user.preference.customImageSet = response.zpData.url + '===' + response.zpData.tinyUrl;
-  showAppMessage({
-    message: '图片简历上传成功；已自动保存',
-    type: 'success',
-    duration: 3000,
-  });
+
+const handleCustomImageUpload = async (option: any) => {
+  if (!loginInterceptor()) {
+    option?.onError?.(new Error('请先登录 Boss'));
+    return;
+  }
+  const rawFile = option?.file as File | undefined;
+  if (!rawFile) {
+    option?.onError?.(new Error('未选择图片文件'));
+    return;
+  }
+
+  uploadImageLoading.value = true;
+  try {
+    const asset = await readLocalImageAsset(rawFile);
+    const uploaded = await uploadBossChatImage(rawFile, {
+      fileName: rawFile.name,
+      platform,
+      token: getBossToken(),
+    });
+    userStore.user.preference.customImageEnabled = true;
+    userStore.user.preference.customImageSet = uploaded.customImageSet;
+    userStore.user.preference.customImageMeta = {
+      width: uploaded.width ?? asset.width,
+      height: uploaded.height ?? asset.height,
+      tinyWidth: uploaded.tinyWidth,
+      tinyHeight: uploaded.tinyHeight,
+      uploadedAt: asset.uploadedAt,
+    };
+    userStore.user.preference.customImageAsset = asset;
+
+    const persisted = await persistAccountPreferences();
+    option?.onSuccess?.(uploaded);
+    showAppMessage({
+      message: persisted
+        ? '图片简历上传成功并已保存到本地（含自动续传备份）'
+        : '图片简历上传成功；请稍后刷新或点击保存以确认持久化',
+      type: 'success',
+      duration: 3000,
+    });
+  } catch (error: any) {
+    const msg = error?.response?.data?.message || error?.message || '上传失败，请刷新页面后重试';
+    option?.onError?.(error);
+    showAppMessage({
+      message: `上传图片简历失败：${msg}`,
+      type: 'error',
+      duration: 4000,
+    });
+  } finally {
+    uploadImageLoading.value = false;
+  }
 };
 
 // ---- Export / Import settings (migrated from Preference) ----
@@ -969,6 +1123,7 @@ const exportSetting = async () => {
   const preference = { ...userStore.user.preference };
   delete preference.deliveryResume;
   delete preference.deliveryProjects;
+  delete preference.customImageAsset;
   const exportData = JSON.stringify(preference, null, 2);
   try {
     await navigator.clipboard.writeText(exportData);
@@ -1000,8 +1155,14 @@ const importSetting = async () => {
         const imported = parseAccountPreferenceBackup(value);
         delete imported.deliveryResume;
         delete imported.deliveryProjects;
-        const { deliveryResume, deliveryProjects } = userStore.user.preference;
-        userStore.user.preference = { ...imported, deliveryResume, deliveryProjects };
+        delete imported.customImageAsset;
+        const { deliveryResume, deliveryProjects, customImageAsset } = userStore.user.preference;
+        userStore.user.preference = {
+          ...imported,
+          deliveryResume,
+          deliveryProjects,
+          customImageAsset,
+        };
         ElNotification({
           title: '导入成功',
           message: '投递设置已导入，请点击保存以持久化保存',
@@ -1115,19 +1276,36 @@ const handleUnlockPushLock = async () => {
 // ---- Save ----
 const handleSave = async () => {
   if (!loginInterceptor()) return;
-  if (!userStore.user.phone || !userStore.user.email) {
-    showAppMessage({ message: '请填写手机号或邮箱', type: 'error', duration: 2000 });
+
+  const accountId = resolveAccountId();
+  if (!accountId) {
+    showAppMessage({ message: '未获取到当前 BOSS 账号信息，请刷新页面后重试', type: 'error', duration: 2500 });
     return;
   }
 
   isSaving.value = true;
   try {
+    await LocalDB.init();
+    if (!userStore.user.id) {
+      userStore.user.id = accountId;
+    }
+    const phone = `${userStore.user.phone || ''}`.trim();
+    const email = `${userStore.user.email || ''}`.trim();
     // 保存到本地存储
-    await SecureLocalDB.savePreferences(userStore.user.id, {
+    await SecureLocalDB.savePreferences(accountId, {
       ...userStore.user.preference,
-      phone: userStore.user.phone,
-      email: userStore.user.email,
+      phone,
+      email,
     });
+    const currentProfile = await SecureLocalDB.getUserProfile();
+    if (currentProfile && currentProfile.id === accountId) {
+      await SecureLocalDB.setUserProfile({
+        ...currentProfile,
+        phone,
+        email,
+      });
+    }
+    Tools.saveStoredUserProfile(userStore.user);
     showAppMessage({ message: '账户信息保存成功', type: 'success', duration: 2000 });
   } catch (error: any) {
     showAppMessage({
@@ -1291,6 +1469,20 @@ const handleSave = async () => {
 
 .resume-status-tag {
   margin-top: 2px;
+}
+
+.resume-image-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.resume-image-preview-img {
+  max-width: 100%;
+  max-height: 70vh;
+  object-fit: contain;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--boss-border-color);
 }
 
 :deep(.resume-btn-pair .el-upload) {

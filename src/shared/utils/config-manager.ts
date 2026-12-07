@@ -882,7 +882,9 @@ export function getStoredUserProfileRaw(): string | null {
  */
 export function saveStoredUserProfile(profile: unknown): void {
   const serialized = JSON.stringify(profile ?? {}, (key, value) =>
-    key === 'deliveryResume' || key === 'deliveryProjects' ? undefined : value
+    key === 'deliveryResume' || key === 'deliveryProjects' || key === 'customImageAsset'
+      ? undefined
+      : value
   );
   if (hasGmStorageRuntime()) {
     try {

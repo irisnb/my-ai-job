@@ -689,8 +689,23 @@ const submitForm = async () => {
 };
 
 const resetForm = () => {
-  const { deliveryResume, deliveryProjects } = userStore.user.preference;
-  userStore.user.preference = { deliveryResume, deliveryProjects, deliveryStrategy: 'expand' };
+  const {
+    deliveryResume,
+    deliveryProjects,
+    customImageEnabled,
+    customImageSet,
+    customImageMeta,
+    customImageAsset,
+  } = userStore.user.preference;
+  userStore.user.preference = {
+    deliveryResume,
+    deliveryProjects,
+    customImageEnabled,
+    customImageSet,
+    customImageMeta,
+    customImageAsset,
+    deliveryStrategy: 'expand',
+  };
   preferenceDefaultValueHandler();
 
   // 重置 AI 配置

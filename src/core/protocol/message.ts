@@ -64,6 +64,23 @@ const trySendByGeekChatCore = (message: Message, runtimeWindow: ChatRuntimeWindo
   return false;
 };
 
+const toTechwolfImageInfo = (
+  variant: MessageConstructorOptions['image'] extends infer T
+    ? T extends { originImage: infer V }
+      ? V
+      : never
+    : never
+) => {
+  if (typeof variant === 'string') {
+    return { url: variant };
+  }
+  return {
+    url: variant.url,
+    ...(typeof variant.width === 'number' && variant.width > 0 ? { width: Math.round(variant.width) } : {}),
+    ...(typeof variant.height === 'number' && variant.height > 0 ? { height: Math.round(variant.height) } : {}),
+  };
+};
+
 export class Message {
   msg: Uint8Array;
   msgObj: TechwolfMessage;
@@ -93,12 +110,8 @@ export class Message {
             text: image ? null : (content ?? ''),
             image: image
               ? {
-                  originImage: {
-                    url: image.originImage,
-                  },
-                  tinyImage: {
-                    url: image.tinyImage,
-                  },
+                  originImage: toTechwolfImageInfo(image.originImage),
+                  tinyImage: toTechwolfImageInfo(image.tinyImage),
                 }
               : {},
           },

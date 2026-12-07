@@ -30,9 +30,21 @@ export function resolveFollowupRecipient(zpData: unknown, encryptUid?: string): 
   return encrypted.length ? { uid, encryptUid: encrypted[0] } : { uid };
 }
 
-function readImageInfo(url: string): Promise<ImageInfo> {
+function normalizeHttpImageUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  return trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+}
+
+function loadImageInfoOnce(url: string, referrerPolicy?: ReferrerPolicy): Promise<ImageInfo> {
   return new Promise((resolve, reject) => {
     const image = new Image();
+    if (referrerPolicy) {
+      try {
+        image.referrerPolicy = referrerPolicy;
+      } catch {
+        /* Stubbed Image classes in tests may not expose referrerPolicy. */
+      }
+    }
     const clear = () => {
       clearTimeout(timer);
       image.onload = null;
@@ -40,7 +52,7 @@ function readImageInfo(url: string): Promise<ImageInfo> {
     };
     const timer = setTimeout(() => {
       clear();
-      image.removeAttribute('src');
+      image.removeAttribute?.('src');
       reject(new Error('读取图片简历尺寸超时'));
     }, 5000);
     image.onload = () => {
@@ -54,11 +66,29 @@ function readImageInfo(url: string): Promise<ImageInfo> {
   });
 }
 
+async function readImageInfo(url: string): Promise<ImageInfo> {
+  try {
+    return await loadImageInfoOnce(url);
+  } catch (error) {
+    if (error instanceof Error && error.message === '图片简历无法加载') {
+      return await loadImageInfoOnce(url, 'no-referrer');
+    }
+    throw error;
+  }
+}
+
 export async function prepareFollowupImage(originUrl: string, tinyUrl: string): Promise<Extract<FollowupContent, { kind: 'image' }>> {
-  if (![originUrl, tinyUrl].every(url => /^https?:\/\//i.test(url))) throw new Error('图片简历地址无效');
-  const original = readImageInfo(originUrl);
-  const [originImage, tinyImage] = await Promise.all([original, originUrl === tinyUrl ? original : readImageInfo(tinyUrl)]);
-  return { kind: 'image', originImage, tinyImage };
+  const normalizedOrigin = normalizeHttpImageUrl(originUrl);
+  const normalizedTiny = normalizeHttpImageUrl(tinyUrl);
+  if (![normalizedOrigin, normalizedTiny].every(url => /^https?:\/\//i.test(url))) throw new Error('图片简历地址无效');
+  const originPromise = readImageInfo(normalizedOrigin);
+  if (normalizedOrigin === normalizedTiny) {
+    const originImage = await originPromise;
+    return { kind: 'image', originImage, tinyImage: originImage };
+  }
+  const tinyPromise = readImageInfo(normalizedTiny).catch(() => null);
+  const [originImage, tinyImage] = await Promise.all([originPromise, tinyPromise]);
+  return { kind: 'image', originImage, tinyImage: tinyImage ?? originImage };
 }
 
 function submitOnce(channel: FollowupChannel, sink: FollowupTraceSink | undefined, invoke: () => unknown): Promise<FollowupResult> {
@@ -98,7 +128,8 @@ export function getFollowupSender(runtime: unknown, kind: FollowupContent['kind'
       const socket = field(sdk, 'socketConnect');
       if (field(socket, 'useSharedWorker') === true) {
         const worker = field(field(socket, 'broadcastManager'), 'sharedWorkerClient');
-        return getWorkerFollowupSender(worker, kind);
+        const workerSender = getWorkerFollowupSender(worker, kind);
+        if (workerSender) return workerSender;
       }
       const method = kind === 'text' ? 'sendTextMessage' : 'sendImageMessage';
       for (const target of [sdk, field(sdk, 'socketConnect')]) {
@@ -130,7 +161,7 @@ export function getFollowupSender(runtime: unknown, kind: FollowupContent['kind'
       const message = new Message({
         form_uid: fromUid, to_uid: recipient.uid, to_name: recipient.encryptUid || '',
         content: content.kind === 'text' ? content.text : '',
-        image: content.kind === 'image' ? { originImage: content.originImage.url, tinyImage: content.tinyImage.url } : undefined,
+        image: content.kind === 'image' ? { originImage: content.originImage, tinyImage: content.tinyImage } : undefined,
       });
       return submitOnce(kind === 'text' ? 'legacy-text' : 'legacy-image', onTrace, () => send.call(channel, message));
     };
