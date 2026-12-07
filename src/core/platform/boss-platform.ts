@@ -31,6 +31,7 @@ import {
   PushLimitError,
   PushStopError,
 } from '@/shared/errors';
+import { fitPreviewText, previewProjectRows } from '@/core/delivery/preview-projects';
 import { describeFollowupTrace } from '@/core/protocol/describe-followup-trace';
 import { getFollowupSender, prepareFollowupImage, resolveFollowupRecipient, type FollowupContent } from '@/core/protocol/followup-channel';
 import { simulateScrollToEnd } from '@/shared/utils/scroll';
@@ -719,10 +720,20 @@ export class BossPlatform extends AbsPlatform {
         const label = DELIVERY_STRATEGIES[strategy].label;
         let prompt: string;
         let evidence = '';
+        let legacyEvidenceChars = 0;
         if (strategy === 'legacy') {
           await this.ensureRuntimeResumeNarrative(user);
           const legacyDefault = '你是求职投递决策助手。请先检查硬性约束（排除关键词/排除公司/薪资明显不符/信息不足），任一命中则返回 match=false；再基于候选人匹配卡与岗位匹配卡评估职能、行业、技能、经验、学历、城市匹配度。';
-          prompt = buildAiDeliveryJudgePrompt({ ...aiConfig, includeUserProfile: pref.legacyIncludeUserProfile ?? aiConfig.includeUserProfile, prompt: !aiConfig.prompt || aiConfig.prompt === DEFAULT_AI_DELIVERY_JUDGE_PROMPT ? legacyDefault : aiConfig.prompt }, buildAiDeliveryUserProfile(user, pref));
+          const includeUserProfile = pref.legacyIncludeUserProfile ?? aiConfig.includeUserProfile;
+          const jobText = [jobDetail.jobName, ...(jobDetail.skills || []), ...(aiConfig.focusSkills || []), jobDetailExt.postDescription].filter(Boolean).join(' ');
+          const profile = includeUserProfile ? buildAiDeliveryUserProfile(user, pref, jobText) : {};
+          legacyEvidenceChars = String(profile.importedResumeTextSnippet || '').length;
+          prompt = buildAiDeliveryJudgePrompt({
+            ...aiConfig, includeUserProfile,
+            prompt: !aiConfig.prompt || aiConfig.prompt === DEFAULT_AI_DELIVERY_JUDGE_PROMPT ? legacyDefault : aiConfig.prompt,
+          }, profile);
+          prompt += '\n请以相关项目经历为能力判断的首要依据，工作经历作为补充。先将岗位的主要任务对应到候选人做过的项目，引用项目名称、本人承担的职责和实际交付成果。涉及项目能力时，理由中引用与岗位核心任务对应的一处简历原文（具体动作、方法或成果），再说明它覆盖了哪项要求。产品类别只用于介绍项目；例如“写作工具”这一类别本身不能作为缺少工程能力或行业经验的证据。个人、开源和独立项目都可作为直接证据；只写了工具名或团队成果时，个人贡献标为待确认。相关项目已能支撑核心任务时应倾向通过，不能仅凭正式岗位头衔或一般年限差距拒绝。岗位明确写为必须满足的任职年限须单独核对，不能把项目时长折算为任职年限。';
+          prompt += '\n评估技能时请核对具体项目、工作职责、同义工具与交付成果。对明确匹配的能力引用简历中的证据。若摘录没有覆盖某项要求，只写“当前资料未体现，待确认”，不得断言候选人没有该能力。';
         } else {
           ({ prompt, evidence } = buildApplicationJudge(aiConfig, pref));
         }
@@ -745,7 +756,7 @@ export class BossPlatform extends AbsPlatform {
           `工作【${jobTitle}】开始AI投递判断 trace=${judgeTraceId} path=${filterPath} timeoutMs=${aiDeliveryJudgeTimeoutMs} onAiError=${aiConfig.onAiError} onInvalidResult=${aiConfig.onInvalidResult}`
         );
         this.preferenceLogRecorder.info(
-          `工作【${jobTitle}】AI输入摘要 trace=${judgeTraceId} promptChars=${prompt.length} baseInfoChars=${filterInput.jobBaseInfo.length} extInfoChars=${filterInput.jobExtInfo.length} 策略=${label} 资料字数=${evidence.length}`
+          `工作【${jobTitle}】AI输入摘要 trace=${judgeTraceId} promptChars=${prompt.length} baseInfoChars=${filterInput.jobBaseInfo.length} extInfoChars=${filterInput.jobExtInfo.length} 策略=${label} 资料字数=${strategy === 'legacy' ? legacyEvidenceChars : evidence.length}`
         );
 
         // AI 判定采用有限次重试，缓解短暂网络抖动或模型服务瞬时失败。
@@ -1966,23 +1977,9 @@ export class BossPlatform extends AbsPlatform {
       sections.push(`工作经历\n${workRows.join('\n\n')}`);
     }
 
-    const projectRows = projectExpList
-      .map((item: any) => {
-        const title = [toText(item?.name, 120), toText(item?.roleName, 80)]
-          .filter(Boolean)
-          .join(' - ');
-        const period = [toText(item?.startDate, 40), toText(item?.endDate, 40)]
-          .filter(Boolean)
-          .join(' ~ ');
-        const content = [toText(item?.projectDesc, 1200), toText(item?.performance, 1200)]
-          .filter(Boolean)
-          .join('\n');
-        const block = [title, period, content].filter(Boolean).join('\n');
-        return block ? `- ${block}` : '';
-      })
-      .filter(Boolean);
+    const projectRows = previewProjectRows(projectExpList);
     if (projectRows.length) {
-      sections.push(`项目经历\n${projectRows.join('\n\n')}`);
+      sections.unshift(`项目经历\n${projectRows.join('\n\n')}`);
     }
 
     const educationRows = educationExpList
@@ -2010,7 +2007,7 @@ export class BossPlatform extends AbsPlatform {
     if (!finalText) {
       return '';
     }
-    return finalText.length > maxLength ? `${finalText.slice(0, maxLength)}...` : finalText;
+    return fitPreviewText(finalText, maxLength);
   }
 
   /**
@@ -2223,7 +2220,7 @@ export class BossPlatform extends AbsPlatform {
   private normalizeAiJudgeReason(reason: unknown, fallback: string): string {
     const normalized = `${reason || ''}`.replace(/\s+/g, ' ').trim();
     if (normalized) {
-      return normalized.slice(0, 360);
+      return normalized.length > 1200 ? normalized.slice(0, 1199) + '…' : normalized;
     }
     return fallback;
   }

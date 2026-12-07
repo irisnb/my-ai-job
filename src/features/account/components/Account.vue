@@ -276,6 +276,7 @@ import {
   extractBossResumeProfileFromHtml,
 } from '@/shared/utils/resume';
 import { UserStore } from '@/state/user';
+import { fitPreviewText, previewProjectRows, resumeField } from '@/core/delivery/preview-projects';
 import { loginInterceptor } from '@/core/auth/auth';
 import { SecureLocalDB } from '@/core/storage';
 import { ElNotification, ElMessageBox } from 'element-plus';
@@ -582,22 +583,9 @@ const buildResumeTextFromPreviewData = (rawData: unknown, maxLength = 12000): st
     sections.push(`工作经历\n${workRows.join('\n\n')}`);
   }
 
-  const projectRows = projectExpList
-    .map((item: any) => {
-      const name = `${item?.name || ''}`.trim();
-      const role = `${item?.roleName || ''}`.trim();
-      const start = `${item?.startDate || ''}`.trim();
-      const end = `${item?.endDate || ''}`.trim();
-      const desc = `${item?.projectDesc || ''}`.trim();
-      const performance = `${item?.performance || ''}`.trim();
-      const title = [name, role].filter(Boolean).join(' - ');
-      const period = [start, end].filter(Boolean).join(' ~ ');
-      const block = [title, period, desc, performance].filter(Boolean).join('\n');
-      return block ? `- ${block}` : '';
-    })
-    .filter(Boolean);
+  const projectRows = previewProjectRows(projectExpList);
   if (projectRows.length) {
-    sections.push(`项目经历\n${projectRows.join('\n\n')}`);
+    sections.unshift(`项目经历\n${projectRows.join('\n\n')}`);
   }
 
   const eduRows = educationExpList
@@ -639,7 +627,7 @@ const buildResumeTextFromPreviewData = (rawData: unknown, maxLength = 12000): st
   if (!finalText) {
     return '';
   }
-  return finalText.length > maxLength ? `${finalText.slice(0, maxLength)}...` : finalText;
+  return fitPreviewText(finalText, maxLength);
 };
 
 const fetchResumePreviewProfile = async (token: string) => {
@@ -782,7 +770,7 @@ const writeImportedResumeToUser = (
   const nestedParsedResume = toPlainRecord(importData.parsedResume);
   const sources = [importData, nestedResume, nestedResumeInfo, nestedParsedResume];
 
-  const resumeText = pickFirstNonEmptyText(
+  const resumeText = resumeField(importData.resumeText) || resumeField(fallbackResumeText) || pickFirstNonEmptyText(
     sources,
     [
       'resumeText',
@@ -886,7 +874,7 @@ const handlerImportResume = async () => {
       }
     );
     const pageProfile =
-      [localPageProfile, previewApiProfile, remotePageProfile].find((item: any) =>
+      [previewApiProfile, localPageProfile, remotePageProfile].find((item: any) =>
         `${item?.resumeText || ''}`.trim()
       ) || localPageProfile;
     const resumePageText = `${pageProfile?.resumeText || ''}`.trim();

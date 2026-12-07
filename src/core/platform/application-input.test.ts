@@ -34,7 +34,7 @@ describe('AI投递资料门槛', () => {
   it(legacy ? '旧模式调用在线简历匹配卡，可在未导入本地简历时运行' : '新策略使用附件经历及项目', async () => {
     const pref = { deliveryResume: {name:'测试.pdf',source:'local',text:'合成简历'.repeat(300)+'末页独立交付短片'}, deliveryProjects:'负责分镜与剪辑',deliveryStrategy:'expand' };
     runtimeUserStore.user.preference = legacy ? {deliveryStrategy:'legacy'} : pref;
-    runtimeUserStore.user.importedResume = { resumeText: '在线简历独有经历'.repeat(20) };
+    runtimeUserStore.user.importedResume = { resumeText: '在线简历独有经历。'.repeat(900) + '\n项目经历：用 Codex 交付分镜与剪辑工作流' };
     const answer = vi.spyOn(AiPower, 'filter').mockResolvedValue({data:{code:200,data:'{"match":true,"reason":"[MATCH] 游戏广告需要的分镜与剪辑可由短片经历迁移"}'}});
     vi.spyOn(AiPower,'getFilterTimeoutMs').mockResolvedValue(30000);
     vi.spyOn(AiPower,'getFilterPath').mockResolvedValue('direct');
@@ -47,6 +47,9 @@ describe('AI投递资料门槛', () => {
       if (legacy) {
         expect(answer.mock.calls[0][0]).toContain('[候选人匹配卡]');
         expect(answer.mock.calls[0][0]).toContain('在线简历独有经历');
+        expect(answer.mock.calls[0][0]).toContain('相关项目经历为能力判断的首要依据');
+        expect(answer.mock.calls[0][0]).toContain('不能把项目时长折算为任职年限');
+        expect(answer.mock.calls[0][0]).toContain('用 Codex 交付分镜与剪辑工作流');
         expect(answer.mock.calls[0][2]).not.toContain('[候选资料]');
       } else {
         expect(answer.mock.calls[0][0]).toContain('拓展机会');

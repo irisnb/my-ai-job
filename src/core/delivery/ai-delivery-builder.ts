@@ -1,4 +1,5 @@
 // 文件使用 UTF-8 编码保存。
+import { selectResumeExcerpt } from './resume-excerpt';
 import { normalizePreferenceBoolean } from '@/shared/utils/preference';
 
 /**
@@ -69,7 +70,7 @@ const RESUME_TEXT_SEARCH_KEYS = [
   'text',
   'content',
 ];
-const IMPORTED_RESUME_SNIPPET_MAX_LENGTH = 900;
+const IMPORTED_RESUME_SNIPPET_MAX_LENGTH = 6000;
 const RESUME_NARRATIVE_SNIPPET_MAX_LENGTH = 360;
 const JOB_DESCRIPTION_SNIPPET_MAX_LENGTH = 1200;
 const CANDIDATE_EVIDENCE_MAX_LENGTH = 720;
@@ -710,7 +711,7 @@ const buildResumeNarrativeText = (resumeIdentityInput: PlainRecord): string => {
  * @param userInput 用户资料对象。
  * @returns 返回简历原文摘要及其来源路径；若未命中内容则返回空字符串。
  */
-const buildImportedResumeSnippet = (userInput: PlainRecord): { text: string; source: string } => {
+const buildImportedResumeSnippet = (userInput: PlainRecord, jobText: string): { text: string; source: string } => {
   const user = toRecord(userInput);
   const importedResume = toRecord(user.importedResume);
   if (!Object.keys(importedResume).length) {
@@ -727,7 +728,8 @@ const buildImportedResumeSnippet = (userInput: PlainRecord): { text: string; sou
     'user.importedResume'
   );
   const hit = getSearchResult(sourceNodes, RESUME_TEXT_SEARCH_KEYS);
-  const text = normalizeMultilineText(hit.value, '').slice(0, IMPORTED_RESUME_SNIPPET_MAX_LENGTH);
+  const raw = normalizeMultilineText(importedResume.resumeText || hit.value, '');
+  const text = selectResumeExcerpt(raw, jobText, IMPORTED_RESUME_SNIPPET_MAX_LENGTH);
   if (!text) {
     return { text: '', source: '' };
   }
@@ -831,7 +833,8 @@ export const buildTraditionalRuleSnapshot = (preferenceInput: PlainRecord): Plai
  */
 export const buildAiDeliveryUserProfile = (
   userInput: PlainRecord,
-  preferenceInput: PlainRecord
+  preferenceInput: PlainRecord,
+  jobText = ''
 ): PlainRecord => {
   const user = toRecord(userInput);
   const preference = toRecord(preferenceInput);
@@ -856,7 +859,7 @@ export const buildAiDeliveryUserProfile = (
       user.resumeInfo ||
       user.resumeProfile
   );
-  const importedResumeSnippet = buildImportedResumeSnippet(user);
+  const importedResumeSnippet = buildImportedResumeSnippet(user, jobText);
   const identityRecord = toRecord(resumeIdentity);
   const resumeNarrative = buildResumeNarrativeText(identityRecord);
   const expectedJobIncludeRaw = normalizeKeywordList(preference.jni);
@@ -973,8 +976,9 @@ const buildProfileCompleteness = (
 const buildCandidateEvidenceText = (userProfileInput: PlainRecord): string => {
   const userProfile = toRecord(userProfileInput);
   const resumeIdentity = toRecord(userProfile.resumeIdentity);
+  const onlineExcerpt = normalizeMultilineText(userProfile.importedResumeTextSnippet, '');
+  if (onlineExcerpt) return onlineExcerpt;
   const sourceText = [
-    normalizeMultilineText(userProfile.importedResumeTextSnippet, ''),
     normalizeMultilineText(userProfile.resumeNarrative, ''),
     normalizeMultilineText(resumeIdentity.resumeTextSnippet, ''),
   ].find(Boolean);
